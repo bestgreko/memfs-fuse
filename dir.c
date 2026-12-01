@@ -100,7 +100,7 @@ int dir_find(struct node *dirnode, const char *name, int namelen, struct direntr
     if(strlen(ent->name) == namelen) {
       if(strncmp(ent->name, name, namelen) == 0) {
         if(entry != NULL) *entry = ent;
-        return 1;
+          return 1;
       }
     }
     ent = ent->next;

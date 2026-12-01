@@ -24,10 +24,10 @@ int getnoderelativeto(const char *path, struct node *root, struct node **node) {
   }
 
   // Extract name from path
-  const char *name = path + 1;
+  const char *name = path + 1;  //Adding +1 to the pointer name skips the first character which will be "/" char
   int namelen = 0;
   const char *name_end = name;
-  while(*name_end != '\0' && *name_end != '/') {
+  while(*name_end != '\0' && *name_end != '/') {  //Searching the char array char by char through pointers
     name_end++;
     namelen++;
   }
