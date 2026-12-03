@@ -35,7 +35,7 @@ static void collect_node_statistics(
 }
 
 /* Collect and print filesystem statistics */
-void collect_statistics(struct node *root, the_fs) {
+void collect_statistics(struct node *root) {
     struct fs_statistics stats = {0};
     
     /* Traverse the filesystem from its root */
