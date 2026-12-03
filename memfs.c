@@ -912,6 +912,16 @@ static struct fuse_operations memfs_oper = {
   .release      = memfs_release // LOGIKA ETOIMO
 };
 
+void *collect_stats_helper(struct node *root) {
+  while (1) {
+    sleep(5);
+    mutex_lock(the_fs.fs_mutex);  //LOCK
+    collect_statistics(root);
+    mutex_unlock(the_fs.fs_mutex);  //UNLOCK
+
+  }
+}
+
 //
 // Application entry point
 //
@@ -934,8 +944,13 @@ int main(int argc, char *argv[]) {
 
   umask(0);
 
+  int ret;
   pthread_t *statistics_thread;
-  pthread_create(statistics_thread, NULL, collect_statistics, the_fs.root);
+  ret = pthread_create(statistics_thread, NULL, collect_stats_helper, the_fs.root);
+  if (ret) {
+    return -1;
+  }
+  pthread_detach(statistics_thread);
 
   return fuse_main(argc, argv, &memfs_oper, NULL);
 }
