@@ -216,7 +216,7 @@ static int memfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, of
   entry = entry->next;
 }
 
-  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
+  rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
   return 0;
 }
 
