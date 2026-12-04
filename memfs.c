@@ -28,7 +28,7 @@
 
 struct filesystem {
   struct node *root;
-  struct mutex mutex;
+  struct rwmutex rwlock;
 };
 
 struct filehandle {
@@ -79,53 +79,6 @@ static int initstat(struct node *node, mode_t mode) {
   return 1;
 }
 
-// static int createentry(const char *path, mode_t mode, struct node **node) {
-//     char *dirpath = safe_dirname(path);
-
-//   // Find parent node
-//   struct node *dir;
-//   mutex_lock(&the_fs.mutex);  //LOCK
-  
-//   int ret = getnodebypath(dirpath, &the_fs, &dir);
-
-//   free(dirpath);
-//   if(!ret) {
-//     mutex_unlock(&the_fs.mutex);  //UNLOCK
-//     return -errno;
-//   }
-  
-//   // Create new node
-//   *node = malloc(sizeof(struct node));
-//   if(!*node) {
-//     mutex_unlock(&the_fs.mutex);  //UNLOCK
-//     return -ENOMEM;
-//   }
-  
-//   (*node)->fd_count = 0;
-//   (*node)->delete_on_close = 0;
-  
-//   // Initialize stats
-//   if(!initstat(*node, mode)) {
-//     mutex_unlock(&the_fs.mutex);  //UNLOCK
-//     free(*node);
-//     return -errno;
-//   }
-  
-//   struct fuse_context *ctx = fuse_get_context();
-//   (*node)->vstat.st_uid = ctx->uid;
-//   (*node)->vstat.st_gid = ctx->gid;
-  
-//   // Add to parent directory
-//   if(!dir_add_alloc(dir, safe_basename(path), *node, 0)) {
-//     mutex_unlock(&the_fs.mutex);  //UNLOCK
-//     free(*node);
-//     return -errno;
-//   }
-  
-//   mutex_unlock(&the_fs.mutex);  //UNLOCK
-//   return 0;
-// }
-
 static int createentry_locked(const char *path, mode_t mode, struct node **node) {
   char *dirpath = safe_dirname(path);
 
@@ -172,10 +125,10 @@ static int createentry_locked(const char *path, mode_t mode, struct node **node)
 
 static int memfs_getattr(const char *path, struct stat *stbuf) {
   struct node *node;
-  mutex_lock(&the_fs.mutex);  // LOCK
+  rwmutex_read_lock(&the_fs.rwlock);  // READ LOCK
 
   if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
     return -errno;
   }
 
@@ -195,22 +148,22 @@ static int memfs_getattr(const char *path, struct stat *stbuf) {
     stbuf->st_nlink++;
   }
   
-  mutex_unlock(&the_fs.mutex);  // UNLOCK
+  rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
   return 0;
 }
 
 static int memfs_readlink(const char *path, char *buf, size_t size) {
   struct node *node;
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_read_lock(&the_fs.rwlock);  // READ LOCK
 
   if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
     return -errno;
   }
 
   
   if(!S_ISLNK(node->vstat.st_mode)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
     return -ENOLINK;
   }
   
@@ -225,21 +178,21 @@ static int memfs_readlink(const char *path, char *buf, size_t size) {
     strcpy(buf, node->data);
   }
   
-  mutex_unlock(&the_fs.mutex);  // UNLOCK
+  rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
   return 0;
 }
 
 static int memfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, off_t offset, struct fuse_file_info *fi) {
   struct node *dir;
-  mutex_lock(&the_fs.mutex);  // LOCK
+  rwmutex_read_lock(&the_fs.rwlock);  // READ LOCK
 
   if(!getnodebypath(path, &the_fs, &dir)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
     return -errno;
   }
   
   if(!S_ISDIR(dir->vstat.st_mode)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
     return -ENOTDIR;
   }
 
@@ -263,7 +216,7 @@ static int memfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, of
   entry = entry->next;
 }
 
-  mutex_unlock(&the_fs.mutex);  // UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
@@ -287,44 +240,28 @@ static int memfs_mknod_locked(const char *path, mode_t mode, dev_t rdev) {
 
 
 static int memfs_mknod(const char *path, mode_t mode, dev_t rdev) {
-  struct node *node;
-  mutex_lock(&the_fs.mutex);  // LOCK
-
-  int res = createentry_locked(path, mode, &node);
-  
-  if(res) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
-    return res;
-  }
-  fprintf(stderr, "[mknod] path: %s\n", path);
-  
-  if(S_ISREG(mode)) {
-    node->data = NULL;
-    node->vstat.st_blocks = 0;
-  } else {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
-    return -ENOSYS;
-  }
-  
-  mutex_unlock(&the_fs.mutex);  // UNLOCK
-  return 0;
+  int ret;
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
+  ret = memfs_mknod_locked(path, mode, rdev);
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
+  return ret;
 }
 
 static int memfs_mkdir(const char *path, mode_t mode) {
   struct node *node;
-  mutex_lock(&the_fs.mutex);  // LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
 
   int res = createentry_locked(path, S_IFDIR | mode, &node);
   
   if(res) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return res;
   }
   
   // No entries
   node->data = NULL;
   
-  mutex_unlock(&the_fs.mutex);  // UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
@@ -378,58 +315,11 @@ static int memfs_unlink_locked(const char *path) {
 
 
 static int memfs_unlink(const char *path) {
-  char *dirpath, *name;
-  struct node *dir, *node;
-
-  // Find inode
-  mutex_lock(&the_fs.mutex);  //LOCK
-
-  if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
-    return -errno;
-  }
-  
-  if(S_ISDIR(node->vstat.st_mode)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
-    return -EISDIR;
-  }
-  
-  dirpath = safe_dirname(path);
-  
-  // Find parent inode
-  if(!getnodebypath(dirpath, &the_fs, &dir)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
-    free(dirpath);
-    return -errno;
-  }
-  
-  free(dirpath);
-  
-  name = safe_basename(path);
-  
-  // Find directory entry in parent
-  if(!dir_remove(dir, name)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
-    free(name);
-    return -errno;
-  }
-  
-  free(name);
-  
-  // If the link count is zero, delete the associated data
-  if(node->vstat.st_nlink == 0) {
-    if(node->fd_count == 0) {
-      // No open file descriptors, we can safely delete the node
-      if(node->data) free(node->data);
-      free(node);
-    } else {
-      // There are open file descriptors, schedule deletion
-      node->delete_on_close = 1;
-    }
-  }
-  
-  mutex_unlock(&the_fs.mutex);  // UNLOCK
-  return 0;
+  int ret;
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
+  ret = memfs_unlink_locked(path);
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
+  return ret;
 }
 
 static int memfs_rmdir(const char *path) {
@@ -437,21 +327,21 @@ static int memfs_rmdir(const char *path) {
   struct node *dir, *node;
 
   // Find inode
-  mutex_lock(&the_fs.mutex);  // LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
 
   if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -errno;
   }
   
   if(!S_ISDIR(node->vstat.st_mode)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -ENOTDIR;
   }
 
   // Check if directory is empty
   if(node->data != NULL) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -ENOTEMPTY;
   }
 
@@ -460,7 +350,7 @@ static int memfs_rmdir(const char *path) {
   // Find parent inode
 
   if(!getnodebypath(dirpath, &the_fs, &dir)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     free(dirpath);
     return -errno;
   }
@@ -471,7 +361,7 @@ static int memfs_rmdir(const char *path) {
 
   // Find directory entry in parent
   if(!dir_remove(dir, name)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     free(name);
     return -errno;
   }
@@ -480,25 +370,25 @@ static int memfs_rmdir(const char *path) {
   
   free(node);
   
-  mutex_unlock(&the_fs.mutex);  // UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
 static int memfs_symlink(const char *from, const char *to) {
   struct node *node;
-  mutex_lock(&the_fs.mutex);  // LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
 
   int res = createentry_locked(to, S_IFLNK | 0766, &node);
 
   if(res) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return res;
   }
   
   node->data = strdup(from);
   node->vstat.st_size = strlen(from);
   
-  mutex_unlock(&the_fs.mutex);  // UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
@@ -506,17 +396,17 @@ static int memfs_symlink(const char *from, const char *to) {
 static int memfs_rename(const char *from, const char *to) {
   char *fromdir, *fromnam, *todir, *tonam;
   struct node *node, *fromdirnode, *todirnode;
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
   
   if(!getnodebypath(from, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -errno;
   }
   
   fromdir = safe_dirname(from);
   
   if(!getnodebypath(fromdir, &the_fs, &fromdirnode)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     free(fromdir);
     return -errno;
   }
@@ -526,7 +416,7 @@ static int memfs_rename(const char *from, const char *to) {
   todir = safe_dirname(to);
   
   if(!getnodebypath(todir, &the_fs, &todirnode)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     free(todir);
     return -errno;
   }
@@ -537,7 +427,7 @@ static int memfs_rename(const char *from, const char *to) {
   
   // TODO: When replacing, perform the same things as when unlinking
   if(!dir_add_alloc(todirnode, tonam, node, 1)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     free(tonam);
     return -errno;
   }
@@ -547,31 +437,31 @@ static int memfs_rename(const char *from, const char *to) {
   fromnam = safe_basename(from);
   
   if(!dir_remove(fromdirnode, fromnam)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     free(fromnam);
     return -errno;
   }
   
   free(fromnam);
   
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
 static int memfs_link(const char *from, const char *to) {
   char *todir, *tonam;
   struct node *node, *todirnode;
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
   
   if(!getnodebypath(from, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -errno;
   }
   
   todir = safe_dirname(to);
   
   if(!getnodebypath(todir, &the_fs, &todirnode)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     free(todir);
     return -errno;
   }
@@ -581,23 +471,23 @@ static int memfs_link(const char *from, const char *to) {
   tonam = safe_basename(to);
 
   if(!dir_add_alloc(todirnode, tonam, node, 0)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     free(tonam);
     return -errno;
   }
   
   free(tonam);
   
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
 static int memfs_chmod(const char *path, mode_t mode) {
   struct node *node;
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
   
   if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -errno;
   }
   
@@ -610,16 +500,16 @@ static int memfs_chmod(const char *path, mode_t mode) {
   
   update_times(node, U_CTIME);
   
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
 static int memfs_chown(const char *path, uid_t uid, gid_t gid) {
   struct node *node;
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
   
   if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -errno;
   }
   
@@ -628,32 +518,32 @@ static int memfs_chown(const char *path, uid_t uid, gid_t gid) {
   
   update_times(node, U_CTIME);
   
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
 static int memfs_utimens(const char *path, const struct timespec ts[2]) {
   struct node *node;
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
   
   if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -errno;
   }
   
   node->vstat.st_atime = ts[0].tv_sec;
   node->vstat.st_mtime = ts[1].tv_sec;
   
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
 static int memfs_truncate(const char *path, off_t size) {
   struct node *node;
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
   
   if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -errno;
   }
   
@@ -665,7 +555,7 @@ static int memfs_truncate(const char *path, off_t size) {
     // Allocate additional memory
     void *newdata = malloc(newblkcnt * BLOCKSIZE);
     if(!newdata) {
-      mutex_unlock(&the_fs.mutex);  //UNLOCK
+      rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
       return -ENOMEM;
     }
 
@@ -676,7 +566,7 @@ static int memfs_truncate(const char *path, off_t size) {
     // Allocate new memory so we can free the unnecessarily large memory
     void *newdata = malloc(newblkcnt * BLOCKSIZE);
     if(!newdata) {
-      mutex_unlock(&the_fs.mutex);  //UNLOCK
+      rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
       return -ENOMEM;
     }
     
@@ -694,7 +584,7 @@ static int memfs_truncate(const char *path, off_t size) {
   node->vstat.st_size = size;
   node->vstat.st_blocks = newblkcnt;
   
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
@@ -730,37 +620,11 @@ static int memfs_open_locked(const char *path, struct fuse_file_info *fi) {
 
 
 static int memfs_open(const char *path, struct fuse_file_info *fi) {
-  struct node *node;
-  fprintf(stderr, "[open] path: %s\n", path);
-  mutex_lock(&the_fs.mutex);  //LOCK
-  
-  if(!getnodebypath(path, &the_fs, &node)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
-    return -errno;
-  }
-  
-  if(!S_ISREG(node->vstat.st_mode)) {
-    if(S_ISDIR(node->vstat.st_mode)) {
-      mutex_unlock(&the_fs.mutex);  //UNLOCK
-      return -EISDIR;
-    }
-  }
-  
-  // Update file timestamps
-  update_times(node, U_ATIME);
-  
-  // The "file handle" is a pointer to a struct we use to keep track of the inode and the
-  // flags passed to open().
-  struct filehandle *fh = malloc(sizeof(struct filehandle));
-  fh->node    = node;
-  fh->o_flags = fi->flags;
-  
-  fi->fh = (uint64_t) fh;
-  
-  node->fd_count++;
-  
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
-  return 0;
+  int ret;
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
+  ret = memfs_open_locked(path, fi);
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
+  return ret;
 }
 
 static int memfs_create(const char *path, mode_t mode,
@@ -769,11 +633,11 @@ static int memfs_create(const char *path, mode_t mode,
     fprintf(stderr, "[create] path: %s\n", path);
     
     /* Create a regular file */
-    mutex_lock(&the_fs.mutex);  // LOCK
+    rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
 
     ret = memfs_mknod_locked(path, S_IFREG | mode, 0);
     if (ret != 0) {
-      mutex_unlock(&the_fs.mutex);  //UNLOCK
+      rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
       return ret;
     }
   
@@ -782,32 +646,34 @@ static int memfs_create(const char *path, mode_t mode,
     if (ret != 0) {
       /* Roll back creation if opening fails */
       memfs_unlink_locked(path);
-      mutex_unlock(&the_fs.mutex);  //UNLOCK
+      rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
       return ret;
     }
   
-    mutex_unlock(&the_fs.mutex);  // UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return 0;
 }
 
 static int memfs_read(const char *path, char *buf, size_t size, off_t offset, struct fuse_file_info *fi) {
   struct filehandle *fh = (struct filehandle *) fi->fh;
+  struct node *node;
 
-  mutex_lock(&the_fs.mutex);  //LOCK
+  // Phase 1: copy the data while holding the lock as a reader, so many reads run in parallel.
+  rwmutex_read_lock(&the_fs.rwlock);  // READ LOCK
 
   // Check whether the file was opened for reading
   if(!O_READ(fh->o_flags)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
     return -EACCES;
   }
 
-  struct node *node = fh->node;
+  node = fh->node;
 
   off_t filesize = node->vstat.st_size;
 
   // Check whether offset is at or beyond the end of file
   if(offset >= filesize) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
     return 0;
   }
 
@@ -818,19 +684,28 @@ static int memfs_read(const char *path, char *buf, size_t size, off_t offset, st
   // Copy file contents
   memcpy(buf, node->data + offset, n);
 
-  update_times(node, U_ATIME);
+  rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
 
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  // Phase 2: updating atime modifies shared state, so it needs the lock as a writer.
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
+
+  // Other writers may have run between the two phases, so look the file up again. If the path
+  // no longer leads to the node we read from (it was renamed or deleted), skip the atime update.
+  if(getnodebypath(path, &the_fs, &node) && node == fh->node) {
+    update_times(node, U_ATIME);
+  }
+
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return n;
 }
 
 static int memfs_write(const char *path, const char *buf, size_t size, off_t offset, struct fuse_file_info *fi) {
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
   struct filehandle *fh = (struct filehandle *) fi->fh;
 
   // Check whether the file was opened for writing
   if(!O_WRITE(fh->o_flags)) {
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
+    rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
     return -EACCES;
   }
 
@@ -843,7 +718,7 @@ static int memfs_write(const char *path, const char *buf, size_t size, off_t off
     // Allocate more memory
     void *newdata = malloc(req_blocks * BLOCKSIZE);
     if(!newdata) {
-      mutex_unlock(&the_fs.mutex);  //UNLOCK
+      rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
       return -ENOMEM;
     }
 
@@ -869,12 +744,12 @@ static int memfs_write(const char *path, const char *buf, size_t size, off_t off
 
   update_times(node, U_CTIME | U_MTIME);
 
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return size;
 }
 
 static int memfs_release(const char *path, struct fuse_file_info *fi) {
-  mutex_lock(&the_fs.mutex);  //LOCK
+  rwmutex_write_lock(&the_fs.rwlock);  // WRITE LOCK
   struct filehandle *fh = (struct filehandle *) fi->fh;
 
   // If the file was deleted but we could not free it due to open file descriptors,
@@ -889,7 +764,7 @@ static int memfs_release(const char *path, struct fuse_file_info *fi) {
   // Free "file handle"
   free(fh);
 
-  mutex_unlock(&the_fs.mutex);  //UNLOCK
+  rwmutex_write_unlock(&the_fs.rwlock);  // WRITE UNLOCK
   return 0;
 }
 
@@ -918,10 +793,9 @@ static struct fuse_operations memfs_oper = {
 void *collect_stats_helper(void *root) {
   while (1) {
     sleep(5);
-    mutex_lock(&the_fs.mutex);  //LOCK
+    rwmutex_read_lock(&the_fs.rwlock);  // READ LOCK
     collect_statistics((struct node *) root);
-    mutex_unlock(&the_fs.mutex);  //UNLOCK
-
+    rwmutex_read_unlock(&the_fs.rwlock);  // READ UNLOCK
   }
 }
 
@@ -932,7 +806,7 @@ void *collect_stats_helper(void *root) {
 int main(int argc, char *argv[]) {
   // Initialize root directory
   struct node *root = malloc(sizeof(struct node));
-  mutex_init(&the_fs.mutex);
+  rwmutex_init(&the_fs.rwlock);
 
   memset(root, 0, sizeof(struct node));
   initstat(root, S_IFDIR | 0755);
