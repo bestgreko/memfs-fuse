@@ -16,7 +16,10 @@ static void collect_node_statistics(
 
     if (S_ISREG(node->vstat.st_mode)) {
         stats->files++;
+        /* The caller holds tree_lock, but write() changes st_size under the node lock only */
+        rwmutex_read_lock(&node->lock);
         stats->total_bytes += node->vstat.st_size;
+        rwmutex_read_unlock(&node->lock);
     }
     else if (S_ISLNK(node->vstat.st_mode)) {
         stats->symlinks++;
