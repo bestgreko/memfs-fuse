@@ -15,6 +15,7 @@
 #include "dir.h"
 #include "statistics.h"
 #include "locks.h"
+#include "allocator.h"
 #include <pthread.h>
 
 #define BLOCKSIZE 4096
@@ -43,19 +44,27 @@ struct filesystem the_fs;
 // Utility functions
 //
 
+// Like strdup(), but the copy comes from pm_malloc() so it must be released with pm_free().
+static char * pm_strdup(const char *s) {
+  size_t len = strlen(s) + 1;
+  char *copy = pm_malloc(len);
+  if(copy) memcpy(copy, s, len);
+  return copy;
+}
+
 char * safe_dirname(const char *msg) {
-  char *buf = strdup(msg);
+  char *buf = pm_strdup(msg);
   char *dir = dirname(buf);
-  char *res = strdup(dir);
-  free(buf);
+  char *res = pm_strdup(dir);
+  pm_free(buf);
   return res;
 }
 
 char * safe_basename(const char *msg) {
-  char *buf = strdup(msg);
+  char *buf = pm_strdup(msg);
   char *nam = basename(buf);
-  char *res = strdup(nam);
-  free(buf);
+  char *res = pm_strdup(nam);
+  pm_free(buf);
   return res;
 }
 
@@ -72,8 +81,8 @@ static void update_times(struct node *node, int which) {
 
 static void freenode(struct node *node) {
   rwmutex_destroy(&node->lock);
-  if(node->data) free(node->data);
-  free(node);
+  if(node->data) pm_free(node->data);
+  pm_free(node);
 }
 
 static void copystat(struct node *node, struct stat *stbuf) {
@@ -97,13 +106,13 @@ static int createentry_locked(const char *path, mode_t mode, struct node **node)
   // Find parent node
   struct node *dir;
   int ret = getnodebypath(dirpath, &the_fs, &dir);
-  free(dirpath);
+  pm_free(dirpath);
   if(!ret) {
     return -errno;
   }
 
   // Create new node
-  *node = malloc(sizeof(struct node));
+  *node = pm_malloc(sizeof(struct node));
   if(!*node) {
     return -ENOMEM;
   }
@@ -124,7 +133,10 @@ static int createentry_locked(const char *path, mode_t mode, struct node **node)
   (*node)->vstat.st_gid = ctx->gid;
 
   // Add to parent directory
-  if(!dir_add_alloc(dir, safe_basename(path), *node, 0)) {
+  char *name = safe_basename(path);
+  ret = dir_add_alloc(dir, name, *node, 0);
+  pm_free(name);
+  if(!ret) {
     freenode(*node);
     return -errno;
   }
@@ -219,7 +231,7 @@ static int memfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, of
 
     getnodebypath(parent_path, &the_fs, &parent);
     
-    free(parent_path);
+    pm_free(parent_path);
     copystat(parent, &st);
     filler(buf, "..", &st, 0);
   }
@@ -298,21 +310,21 @@ static int memfs_unlink_locked(const char *path) {
   
   // Find parent inode
   if(!getnodebypath(dirpath, &the_fs, &dir)) {
-    free(dirpath);
+    pm_free(dirpath);
     return -errno;
   }
   
-  free(dirpath);
+  pm_free(dirpath);
 
   name = safe_basename(path);
 
   // Find directory entry in parent
   if(!dir_remove(dir, name)) {
-    free(name);
+    pm_free(name);
     return -errno;
   }
 
-  free(name);
+  pm_free(name);
 
   if(node->vstat.st_nlink == 0) {
     int can_free;
@@ -370,22 +382,22 @@ static int memfs_rmdir(const char *path) {
 
   if(!getnodebypath(dirpath, &the_fs, &dir)) {
     rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
-    free(dirpath);
+    pm_free(dirpath);
     return -errno;
   }
   
-  free(dirpath);
+  pm_free(dirpath);
   
   name = safe_basename(path);
 
   // Find directory entry in parent
   if(!dir_remove(dir, name)) {
     rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
-    free(name);
+    pm_free(name);
     return -errno;
   }
   
-  free(name);
+  pm_free(name);
   
   freenode(node);
   
@@ -404,7 +416,7 @@ static int memfs_symlink(const char *from, const char *to) {
     return res;
   }
   
-  node->data = strdup(from);
+  node->data = pm_strdup(from);
   node->vstat.st_size = strlen(from);
   
   rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
@@ -426,42 +438,42 @@ static int memfs_rename(const char *from, const char *to) {
   
   if(!getnodebypath(fromdir, &the_fs, &fromdirnode)) {
     rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
-    free(fromdir);
+    pm_free(fromdir);
     return -errno;
   }
   
-  free(fromdir);
+  pm_free(fromdir);
   
   todir = safe_dirname(to);
   
   if(!getnodebypath(todir, &the_fs, &todirnode)) {
     rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
-    free(todir);
+    pm_free(todir);
     return -errno;
   }
   
-  free(todir);
+  pm_free(todir);
   
   tonam = safe_basename(to);
   
   // TODO: When replacing, perform the same things as when unlinking
   if(!dir_add_alloc(todirnode, tonam, node, 1)) {
     rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
-    free(tonam);
+    pm_free(tonam);
     return -errno;
   }
 
-  free(tonam);
+  pm_free(tonam);
   
   fromnam = safe_basename(from);
   
   if(!dir_remove(fromdirnode, fromnam)) {
     rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
-    free(fromnam);
+    pm_free(fromnam);
     return -errno;
   }
   
-  free(fromnam);
+  pm_free(fromnam);
   
   rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
   return 0;
@@ -481,21 +493,21 @@ static int memfs_link(const char *from, const char *to) {
   
   if(!getnodebypath(todir, &the_fs, &todirnode)) {
     rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
-    free(todir);
+    pm_free(todir);
     return -errno;
   }
   
-  free(todir);
+  pm_free(todir);
   
   tonam = safe_basename(to);
 
   if(!dir_add_alloc(todirnode, tonam, node, 0)) {
     rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
-    free(tonam);
+    pm_free(tonam);
     return -errno;
   }
   
-  free(tonam);
+  pm_free(tonam);
   
   rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
   return 0;
@@ -582,25 +594,29 @@ static int memfs_truncate(const char *path, off_t size) {
   
   if(oldblkcnt < newblkcnt) {
     // Allocate additional memory
-    void *newdata = malloc(newblkcnt * BLOCKSIZE);
+    void *newdata = pm_malloc(newblkcnt * BLOCKSIZE);
     if(!newdata) {
       ret = -ENOMEM;
       goto out;
     }
 
     memcpy(newdata, node->data, node->vstat.st_size);
-    free(node->data);
+    pm_free(node->data);
     node->data = newdata;
+  } else if(newblkcnt == 0) {
+    // pm_malloc(0) returns NULL, so an empty file simply has no data buffer
+    pm_free(node->data);
+    node->data = NULL;
   } else if(oldblkcnt > newblkcnt) {
     // Allocate new memory so we can free the unnecessarily large memory
-    void *newdata = malloc(newblkcnt * BLOCKSIZE);
+    void *newdata = pm_malloc(newblkcnt * BLOCKSIZE);
     if(!newdata) {
       ret = -ENOMEM;
       goto out;
     }
     
     memcpy(newdata, node->data, size);
-    free(node->data);
+    pm_free(node->data);
     node->data = newdata;
   }
   
@@ -633,7 +649,7 @@ static int memfs_open_locked(const char *path, struct fuse_file_info *fi) {
     }
   }
 
-  struct filehandle *fh = malloc(sizeof(struct filehandle));
+  struct filehandle *fh = pm_malloc(sizeof(struct filehandle));
   fh->node    = node;
   fh->o_flags = fi->flags;
 
@@ -743,7 +759,7 @@ static int memfs_write(const char *path, const char *buf, size_t size, off_t off
   blkcnt_t req_blocks = (offset + size + BLOCKSIZE - 1) / BLOCKSIZE;
 
   if(node->vstat.st_blocks < req_blocks) {
-    void *newdata = malloc(req_blocks * BLOCKSIZE);
+    void *newdata = pm_malloc(req_blocks * BLOCKSIZE);
     if(!newdata) {
       rwmutex_write_unlock(&node->lock);  // NODE WRITE UNLOCK
       return -ENOMEM;
@@ -751,7 +767,7 @@ static int memfs_write(const char *path, const char *buf, size_t size, off_t off
 
     if(node->data != NULL) {
       memcpy(newdata, node->data, node->vstat.st_size);
-      free(node->data);
+      pm_free(node->data);
     }
 
     node->data = newdata;
@@ -786,7 +802,7 @@ static int memfs_release(const char *path, struct fuse_file_info *fi) {
     freenode(node);
   }
 
-  free(fh);
+  pm_free(fh);
 
   rwmutex_write_unlock(&the_fs.tree_lock);  // WRITE UNLOCK
   return 0;
@@ -828,8 +844,11 @@ void *collect_stats_helper(void *root) {
 //
 
 int main(int argc, char *argv[]) {
+  // Must run before the first pm_malloc() and before any other thread starts
+  pm_init();
+
   // Initialize root directory
-  struct node *root = malloc(sizeof(struct node));
+  struct node *root = pm_malloc(sizeof(struct node));
   rwmutex_init(&the_fs.tree_lock);
 
   memset(root, 0, sizeof(struct node));

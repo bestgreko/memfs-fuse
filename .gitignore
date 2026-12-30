@@ -1,2 +1,4 @@
 *.o
 memfs
+testmount
+test-allocator

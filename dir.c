@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "dir.h"
+#include "allocator.h"
 
 int dir_add(struct node *dirnode, struct direntry *entry, int replace, int *added) {
   struct direntry **dir = (struct direntry **) &dirnode->data;
@@ -43,7 +44,7 @@ int dir_add(struct node *dirnode, struct direntry *entry, int replace, int *adde
 }
 
 int dir_add_alloc(struct node *dirnode, const char *name, struct node *node, int replace) {
-  struct direntry *entry = malloc(sizeof(struct direntry));
+  struct direntry *entry = pm_malloc(sizeof(struct direntry));
   int added;
 
   if(!entry) {
@@ -55,11 +56,11 @@ int dir_add_alloc(struct node *dirnode, const char *name, struct node *node, int
   entry->node = node;
 
   if(!dir_add(dirnode, entry, replace, &added)) {
-    free(entry);
+    pm_free(entry);
     return 0;
   }
 
-  if(!added) free(entry);
+  if(!added) pm_free(entry);
 
   return 1;
 }
@@ -79,7 +80,7 @@ int dir_remove(struct node *dirnode, const char *name) {
         dirnode->vstat.st_nlink--;
       }
 
-      free(ent);
+      pm_free(ent);
 
       return 1;
     }
